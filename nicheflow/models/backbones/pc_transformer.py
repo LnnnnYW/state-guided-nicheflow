@@ -1,22 +1,23 @@
 import torch
-from jaxtyping import Float
 from torch import Tensor, nn
 
 
 class FeedForward(nn.Module):
     def __init__(self, input_dim: int, hidden_dim: int) -> None:
         super().__init__()
+        self.input_dim = input_dim
+        self.hidden_dim = hidden_dim
+
         self.fc1 = nn.Linear(input_dim, hidden_dim)
         self.fc2 = nn.Linear(hidden_dim, input_dim)
         self.activation = nn.LeakyReLU()
 
-    def forward(
-        self, x: Float[Tensor, "... {self.input_dim}"]
-    ) -> Float[Tensor, "... {self.input_dim}"]:
+    def forward(self, x: Tensor) -> Tensor:
         residual = x
         x = self.fc1(x)
         x = self.activation(x)
         x = self.fc2(x)
+
         return x + residual
 
 
@@ -29,8 +30,12 @@ class EncoderBlock(nn.Module):
         ff_hidden_dim: int,
     ) -> None:
         super().__init__()
+
         self.attn = nn.MultiheadAttention(
-            embed_dim=embed_dim, num_heads=num_heads, dropout=dropout, batch_first=True
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
         )
         self.ln_1 = nn.LayerNorm(embed_dim)
         self.ff = FeedForward(input_dim=embed_dim, hidden_dim=ff_hidden_dim)
@@ -38,24 +43,27 @@ class EncoderBlock(nn.Module):
 
     def forward(
         self,
-        x: Float[Tensor, "B N_cells embed_dim"],
-        mask: Float[Tensor, "B N_cells n_cells"] | None = None,
-    ) -> Float[Tensor, "B N_cells embed_dim"]:
+        x: Tensor,
+        mask: Tensor | None = None,
+    ) -> Tensor:
         key_padding_mask: Tensor | None = None
+
         if mask is not None:
             # The mask contains 1s for cells to be considered and 0s for cells
-            # to be ignored. MultiHeadAttention expects True for tokens to be
-            # ignored, and False for tokens to be kept. Therefore, we invert the mask.
+            # to be ignored. MultiheadAttention expects True for tokens to be
+            # ignored and False for tokens to be kept. Therefore, we invert the mask.
             key_padding_mask = ~mask.bool()
 
-        # Self attention
-        attn_output, _ = self.attn.forward(
-            x, x, x, key_padding_mask=key_padding_mask, need_weights=False
+        attn_output, _ = self.attn(
+            x,
+            x,
+            x,
+            key_padding_mask=key_padding_mask,
+            need_weights=False,
         )
+
         x = x + attn_output
         x = self.ln_1(x)
-
-        # Feedforward
         x = self.ff(x)
         x = self.ln_2(x)
 
@@ -71,48 +79,51 @@ class DecoderBlock(nn.Module):
         ff_hidden_dim: int,
     ) -> None:
         super().__init__()
-        # Self attention
+
         self.self_attn = nn.MultiheadAttention(
-            embed_dim=embed_dim, num_heads=num_heads, dropout=dropout, batch_first=True
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
         )
         self.ln_1 = nn.LayerNorm(embed_dim)
 
-        # Cross attention
         self.cross_attn = nn.MultiheadAttention(
-            embed_dim=embed_dim, num_heads=num_heads, dropout=dropout, batch_first=True
+            embed_dim=embed_dim,
+            num_heads=num_heads,
+            dropout=dropout,
+            batch_first=True,
         )
         self.ln_2 = nn.LayerNorm(embed_dim)
 
-        # Feed forward
         self.ff = FeedForward(input_dim=embed_dim, hidden_dim=ff_hidden_dim)
         self.ln_3 = nn.LayerNorm(embed_dim)
 
     def forward(
         self,
-        x: Float[Tensor, "B N_cells_dec embed_dim"],
-        enc_output: Float[Tensor, "B N_cells_enc embed_dim"],
-        self_mask: Float[Tensor, "B N_cells_dec"] | None = None,
-        cross_mask: Float[Tensor, "B N_cells_enc"] | None = None,
-    ) -> Float[Tensor, "B N_cells_dec embed_dim"]:
-        # The mask contains 1s for cells to be considered and 0s for cells
-        # to be ignored. MultiHeadAttention expects True for tokens to be
-        # ignored, and False for tokens to be kept. Therefore, we invert the mask.
-        self_key_padding_mask = None
+        x: Tensor,
+        enc_output: Tensor,
+        self_mask: Tensor | None = None,
+        cross_mask: Tensor | None = None,
+    ) -> Tensor:
+        self_key_padding_mask: Tensor | None = None
         if self_mask is not None:
             self_key_padding_mask = ~self_mask.bool()
 
-        cross_key_padding_mask = None
+        cross_key_padding_mask: Tensor | None = None
         if cross_mask is not None:
             cross_key_padding_mask = ~cross_mask.bool()
 
-        # Self attention + res. connection + layer norm
         attn_output, _ = self.self_attn(
-            x, x, x, key_padding_mask=self_key_padding_mask, need_weights=False
+            x,
+            x,
+            x,
+            key_padding_mask=self_key_padding_mask,
+            need_weights=False,
         )
         x = x + attn_output
         x = self.ln_1(x)
 
-        # Cross attention + res. connection + layer norm
         cross_attn_output, _ = self.cross_attn(
             x,
             enc_output,
@@ -123,28 +134,40 @@ class DecoderBlock(nn.Module):
         x = x + cross_attn_output
         x = self.ln_2(x)
 
-        # Feed forward
         x = self.ff(x)
         x = self.ln_3(x)
+
         return x
 
 
 class TimeEmbedding(nn.Module):
     def __init__(self, time_emb_dim: int, out_dim: int) -> None:
         super().__init__()
+
         self.time_emb_dim = time_emb_dim
         self.out_dim = out_dim
         self.out_linear = nn.Linear(2 * time_emb_dim, out_dim)
 
-    def forward(self, t: Float[Tensor, "B ..."]) -> Float[Tensor, "B {self.out_dim}"]:
+    def forward(self, t: Tensor) -> Tensor:
         if t.ndim == 1:
             t = t.unsqueeze(1)
 
-        freqs = torch.arange(self.time_emb_dim, device=t.device, dtype=t.dtype)
+        freqs = torch.arange(
+            self.time_emb_dim,
+            device=t.device,
+            dtype=t.dtype,
+        )
         freqs = freqs.unsqueeze(0)
+
         t_freq = t * freqs
-        # (B, 2 * D)
-        t_emb = torch.cat([torch.cos(t_freq), torch.sin(t_freq)], dim=-1)
+        t_emb = torch.cat(
+            [
+                torch.cos(t_freq),
+                torch.sin(t_freq),
+            ],
+            dim=-1,
+        )
+
         return self.out_linear(t_emb)
 
 
@@ -161,19 +184,39 @@ class PointCloudTransformer(nn.Module):
         num_encoder_layers: int = 2,
         num_decoder_layers: int = 2,
         dropout: float = 0.1,
+        regime_emb_dim: int = 0,
     ) -> None:
         super().__init__()
+
         self.pca_dim = pca_dim
         self.ohe_dim = ohe_dim
+        self.coord_dim = coord_dim
+        self.output_dim = output_dim
+        self.regime_emb_dim = regime_emb_dim
 
-        # Recalculate the embedding dimension
+        # Recalculate the embedding dimension.
+        # The model concatenates expression, time, and position embeddings,
+        # so we keep embed_dim divisible by both 3 and num_heads.
         embed_dim = (3 * num_heads) * (embed_dim // (3 * num_heads))
-        # Split it equally for gene expressions, time and positions
         concat_dim = embed_dim // 3
+
+        self.embed_dim = embed_dim
+        self.concat_dim = concat_dim
+
+        if regime_emb_dim > 0:
+            self.regime_cond_proj: nn.Linear | None = nn.Linear(
+                2 * regime_emb_dim,
+                embed_dim,
+            )
+        else:
+            self.regime_cond_proj = None
 
         self.x_emb = nn.Linear(pca_dim + ohe_dim, concat_dim)
         self.pos_emb = nn.Linear(coord_dim, concat_dim)
-        self.time_emb = TimeEmbedding(embed_dim, concat_dim)
+        self.time_emb = TimeEmbedding(
+            time_emb_dim=embed_dim,
+            out_dim=concat_dim,
+        )
 
         self.enc_blocks = nn.ModuleList(
             [
@@ -203,37 +246,80 @@ class PointCloudTransformer(nn.Module):
 
     def forward(
         self,
-        pcs_cond: Float[Tensor, "B N_points_t1 D_in"],
-        pos_cond: Float[Tensor, "B N_points_t1 D_coord"],
-        ohe_cond: Float[Tensor, "B N_points_t1 D_ohe"],
-        pcs_target: Float[Tensor, "B N_points_t2 D_in"],
-        pos_target: Float[Tensor, "B N_points_t2 D_coord"],
-        ohe_target: Float[Tensor, "B N_points_t1 D_ohe"],
-        t_target: Float[Tensor, "B ..."],
-        mask_condition: Float[Tensor, "B N_points_t1"] | None = None,
-        mask_target: Float[Tensor, "B N_points_t2"] | None = None,
-    ) -> tuple[Float[Tensor, "B N_points_t2 D_in"], Float[Tensor, "B N_points_t2 D_coord"]]:
-        # Concatenate the timestep one hot encoding to the PCs
+        pcs_cond: Tensor,
+        pos_cond: Tensor,
+        ohe_cond: Tensor,
+        pcs_target: Tensor,
+        pos_target: Tensor,
+        ohe_target: Tensor,
+        t_target: Tensor,
+        mask_condition: Tensor | None = None,
+        mask_target: Tensor | None = None,
+        source_state_emb: Tensor | None = None,
+        target_state_emb: Tensor | None = None,
+    ) -> tuple[Tensor, Tensor]:
+        # Concatenate the timestep one-hot encoding to the PCs.
         pcs_cond = torch.cat([pcs_cond, ohe_cond], dim=-1)
         pcs_target = torch.cat([pcs_target, ohe_target], dim=-1)
 
-        # Embed condition
+        # Encode source/condition niche.
         x_cond = self.x_emb(pcs_cond)
         pos_cond = self.pos_emb(pos_cond)
-        t_cond = torch.zeros_like(x_cond, device=x_cond.device, dtype=x_cond.dtype)
+        t_cond = torch.zeros_like(x_cond)
 
-        # Encode
-        enc_output = torch.cat([x_cond, t_cond, pos_cond], dim=-1)
+        enc_output = torch.cat(
+            [
+                x_cond,
+                t_cond,
+                pos_cond,
+            ],
+            dim=-1,
+        )
+
         for block in self.enc_blocks:
-            enc_output = block(x=enc_output, mask=mask_condition)
+            enc_output = block(
+                x=enc_output,
+                mask=mask_condition,
+            )
 
-        # Embed target
+        # Embed target/interpolated niche.
         x_target = self.x_emb(pcs_target)
         pos_target = self.pos_emb(pos_target)
-        t_target = self.time_emb(t_target)[:, None, :].expand(-1, x_target.size(1), -1)
 
-        # Decode
-        dec_output = torch.cat([x_target, t_target, pos_target], dim=-1)
+        t_target = self.time_emb(t_target)
+        t_target = t_target[:, None, :].expand(
+            -1,
+            x_target.size(1),
+            -1,
+        )
+
+        # Decode target niche, optionally conditioned on source/target regime embeddings.
+        dec_output = torch.cat(
+            [
+                x_target,
+                t_target,
+                pos_target,
+            ],
+            dim=-1,
+        )
+
+        if source_state_emb is not None and target_state_emb is not None:
+            if self.regime_cond_proj is None:
+                raise ValueError(
+                    "source_state_emb and target_state_emb were provided, "
+                    "but PointCloudTransformer was initialized with regime_emb_dim=0."
+                )
+
+            regime_cond = torch.cat(
+                [
+                    source_state_emb,
+                    target_state_emb,
+                ],
+                dim=-1,
+            )
+            regime_bias = self.regime_cond_proj(regime_cond).unsqueeze(1)
+            dec_output = dec_output + regime_bias
+
         for block in self.dec_blocks:
             dec_output = block(
                 x=dec_output,
@@ -246,4 +332,5 @@ class PointCloudTransformer(nn.Module):
 
         x_pred = out[:, :, : self.pca_dim]
         pos_pred = out[:, :, self.pca_dim :]
+
         return x_pred, pos_pred

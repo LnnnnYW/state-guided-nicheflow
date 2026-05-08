@@ -1,0 +1,16 @@
+# @package _global_
+
+defaults:
+  - override /data: nicheflow_abd
+  - override /model: point_cloud_transformer_state_guided_glvfm
+  - override /callbacks: default
+  - override /trainer: default
+  - override /logger: wandb
+  - override /paths: default
+  - _self_
+
+task_name: state_guided_nicheflow_glvfm_abd
+
+logger:
+  wandb:
+    name: StateGuided_NicheFlow_GLVFM_ABD

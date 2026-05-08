@@ -22,6 +22,8 @@ class MicroEnvDataModule(LightningDataModule):
         val_upsample_factor: int = 1,
         train_batch_size: int = 16,
         num_workers: int = 4,
+        train_pair_indices: list[int] | None = None,
+        eval_pair_indices: list[int] | None = None,
     ) -> None:
         super().__init__()
         self.seed = int(seed)
@@ -32,6 +34,8 @@ class MicroEnvDataModule(LightningDataModule):
 
         self.train_batch_size = train_batch_size
         self.num_workers = num_workers
+        self.train_pair_indices = train_pair_indices
+        self.eval_pair_indices = eval_pair_indices
 
         self.common_dataset_args = {
             "data_fp": data_fp,
@@ -48,10 +52,13 @@ class MicroEnvDataModule(LightningDataModule):
             k_regions=self.k_regions,
             n_microenvs_per_slice=self.n_microenvs_per_slice,
             resample_n_microenvs=self.resample_n_microenvs,
+            pair_indices=self.train_pair_indices,
         )
 
         self.test_dataset = TestMicroEnvDataset(
-            **self.common_dataset_args, upsample_factor=self.val_upsample_factor
+            **self.common_dataset_args,
+            upsample_factor=self.val_upsample_factor,
+            pair_indices=self.eval_pair_indices,
         )
 
     def train_dataloader(self) -> DataLoader:

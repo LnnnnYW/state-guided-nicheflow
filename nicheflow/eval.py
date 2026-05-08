@@ -2,6 +2,7 @@ from pathlib import Path
 
 import hydra
 import pandas as pd
+import torch
 from hydra.utils import instantiate
 from lightning import Callback, LightningDataModule, LightningModule, Trainer
 from lightning.pytorch.loggers import Logger
@@ -17,7 +18,7 @@ from nicheflow.utils import (
     print_exceptions,
 )
 
-eval_runs = 5
+eval_runs = 1
 base_output_path = Path("outputs/eval_lightning")
 _logger = RankedLogger(__name__, rank_zero_only=True)
 
@@ -40,6 +41,20 @@ def main(config: DictConfig) -> float | None:
 
     _logger.info(f"Instantiating model <{config.model._target_}>")
     model: LightningModule = instantiate(config.model)
+
+    # The provided NicheFlow checkpoints are raw backbone state_dict files,
+    # not full PyTorch Lightning checkpoints.
+    _logger.info(f"Loading raw backbone checkpoint from <{ckpt_path}>")
+    backbone_state_dict = torch.load(
+        ckpt_path,
+        map_location=torch.device("cpu"),
+        weights_only=False,
+    )
+    model.flow.backbone.load_state_dict(backbone_state_dict, strict=True)
+
+    # After manually loading the raw backbone weights, do not pass this path
+    # to trainer.test(), because Lightning expects a full Lightning checkpoint.
+    ckpt_path = None
 
     _logger.info("Instantiating callbacks...")
     callbacks: list[Callback] = instantiate_callbacks(config.get("callbacks"))

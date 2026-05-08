@@ -29,7 +29,12 @@ class FlowVariant(ABC):
 
     @abstractmethod
     def get_vf(
-        self, x_t: Tensor, pos_t: Tensor, x_pred: Tensor, pos_pred: Tensor, t: Tensor
+        self,
+        x_t: Tensor,
+        pos_t: Tensor,
+        x_pred: Tensor,
+        pos_pred: Tensor,
+        t: Tensor,
     ) -> tuple[Tensor, Tensor]:
         raise NotImplementedError("The `get_vf` method has to be implemented in the child classes!")
 
@@ -43,7 +48,12 @@ class CFM(FlowVariant):
         return x1 - x0
 
     def get_vf(
-        self, x_t: Tensor, pos_t: Tensor, x_pred: Tensor, pos_pred: Tensor, t: Tensor
+        self,
+        x_t: Tensor,
+        pos_t: Tensor,
+        x_pred: Tensor,
+        pos_pred: Tensor,
+        t: Tensor,
     ) -> tuple[Tensor, Tensor]:
         return x_pred, pos_pred
 
@@ -53,7 +63,10 @@ class CFM(FlowVariant):
 
 class VFM(FlowVariant):
     def __init__(
-        self, lambda_features: float, lambda_pos: float, vfm_objective: VFMObjective
+        self,
+        lambda_features: float,
+        lambda_pos: float,
+        vfm_objective: VFMObjective,
     ) -> None:
         super().__init__(lambda_features=lambda_features, lambda_pos=lambda_pos)
         self.vfm_objective = vfm_objective
@@ -62,7 +75,12 @@ class VFM(FlowVariant):
         return x1
 
     def get_vf(
-        self, x_t: Tensor, pos_t: Tensor, x_pred: Tensor, pos_pred: Tensor, t: Tensor
+        self,
+        x_t: Tensor,
+        pos_t: Tensor,
+        x_pred: Tensor,
+        pos_pred: Tensor,
+        t: Tensor,
     ) -> tuple[Tensor, Tensor]:
         t_unsq = t[:, None, None]
 
@@ -73,6 +91,7 @@ class VFM(FlowVariant):
     def get_objective(self) -> FlowLoss:
         if self.vfm_objective == "GVFM":
             return GVFMLoss(lambda_features=self.lambda_features, lambda_pos=self.lambda_pos)
+
         if self.vfm_objective == "GLVFM":
             return GLVFMLoss(lambda_features=self.lambda_features, lambda_pos=self.lambda_pos)
 
@@ -112,15 +131,22 @@ class BaseFlow(nn.Module, Generic[BackboneType], ABC):
         t: Tensor,
         mask_cond: Tensor | None = None,
         mask_target: Tensor | None = None,
+        source_state_emb: Tensor | None = None,
+        target_state_emb: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         raise NotImplementedError(
-            "The `backbone_forward` method has to be implemented in the child classes!"
+            "The `_backbone_forward` method has to be implemented in the child classes!"
         )
 
     def interpolate(self, x0: Tensor, x1: Tensor, t: Tensor) -> Tensor:
         return (t * x1) + ((1 - t) * x0)
 
-    def loss(self, batch: STTrainDataBatch) -> FlowLosses:
+    def loss(
+        self,
+        batch: STTrainDataBatch,
+        source_state_emb: Tensor | None = None,
+        target_state_emb: Tensor | None = None,
+    ) -> FlowLosses:
         B = batch["X_t1"].size(0)
         t = torch.rand(B, device=batch["X_t1"].device)
 
@@ -132,7 +158,6 @@ class BaseFlow(nn.Module, Generic[BackboneType], ABC):
         X_t2_t = self.interpolate(X_t2_0, batch["X_t2"], t_unsq)
         pos_t2_t = self.interpolate(pos_t2_0, batch["pos_t2"], t_unsq)
 
-        # Predict
         pred_x, pred_pos = self._backbone_forward(
             x_cond=batch["X_t1"],
             pos_cond=batch["pos_t1"],
@@ -143,19 +168,30 @@ class BaseFlow(nn.Module, Generic[BackboneType], ABC):
             t=t,
             mask_cond=batch.get("mask_t1", None),
             mask_target=batch.get("mask_t2", None),
+            source_state_emb=source_state_emb,
+            target_state_emb=target_state_emb,
         )
 
         gt_x = self.variant.get_train_target(x1=batch["X_t2"], x0=X_t2_0)
         gt_pos = self.variant.get_train_target(x1=batch["pos_t2"], x0=pos_t2_0)
 
-        return self.objective(gt_x=gt_x, gt_pos=gt_pos, pred_x=pred_x, pred_pos=pred_pos)
+        return self.objective(
+            gt_x=gt_x,
+            gt_pos=gt_pos,
+            pred_x=pred_x,
+            pred_pos=pred_pos,
+        )
 
     @torch.no_grad()
-    def sample(self, batch: STValDataItem) -> tuple[list[Tensor], list[Tensor]]:
+    def sample(
+        self,
+        batch: STValDataItem,
+        source_state_emb: Tensor | None = None,
+        target_state_emb: Tensor | None = None,
+    ) -> tuple[list[Tensor], list[Tensor]]:
         X_t2_0 = torch.randn_like(batch["X_t2"])
         pos_t2_0 = torch.randn_like(batch["pos_t2"])
 
-        # Create initial state
         X_0 = torch.cat([X_t2_0, pos_t2_0], dim=-1)
 
         def vector_field(
@@ -179,31 +215,48 @@ class BaseFlow(nn.Module, Generic[BackboneType], ABC):
                 pos_target=pos_t2_t,
                 ohe_target=t2_ohe,
                 t=t_rep,
-                # During validation we always use all microenvironments from a **single**
-                # slice. Therefore, we do not use any sort of masking as this is only required
-                # when we mix multiple slices and we have different number of cells within each
-                # slice.
                 mask_cond=None,
                 mask_target=None,
+                source_state_emb=source_state_emb,
+                target_state_emb=target_state_emb,
             )
 
             vf_x, vf_pos = self.variant.get_vf(
-                x_t=X_t2_t, pos_t=pos_t2_t, x_pred=pred_x, pos_pred=pred_pos, t=t_rep
+                x_t=X_t2_t,
+                pos_t=pos_t2_t,
+                x_pred=pred_x,
+                pos_pred=pred_pos,
+                t=t_rep,
             )
 
             return torch.cat([vf_x, vf_pos], dim=-1)
 
         vf_func = partial(
-            vector_field, cond=(batch["X_t1"], batch["pos_t1"], batch["t1_ohe"], batch["t2_ohe"])
+            vector_field,
+            cond=(
+                batch["X_t1"],
+                batch["pos_t1"],
+                batch["t1_ohe"],
+                batch["t2_ohe"],
+            ),
         )
 
         t_span = torch.linspace(0, 1, self.num_steps, device=X_0.device)
+        fixed_step_solvers = {"euler", "midpoint", "rk4"}
+        atol = 1e-3 if self.solver in fixed_step_solvers else self.atol
+        rtol = 1e-3 if self.solver in fixed_step_solvers else self.rtol
 
         node = NeuralODE(
-            vf_func, solver=self.solver, sensitivity="adjoint", atol=self.atol, rtol=self.rtol
+            vf_func,
+            solver=self.solver,
+            sensitivity="autograd",
+            atol=atol,
+            rtol=rtol,
+            optimizable_params=self.backbone.parameters(),
         )
 
         out_traj = node.trajectory(X_0, t_span)
+
         X_traj = [out[..., : self.backbone.pca_dim] for out in out_traj]
         pos_traj = [out[..., self.backbone.pca_dim :] for out in out_traj]
 
@@ -222,6 +275,8 @@ class SinglePointFlow(BaseFlow[SinglePointMLP]):
         t: Tensor,
         mask_cond: Tensor | None = None,
         mask_target: Tensor | None = None,
+        source_state_emb: Tensor | None = None,
+        target_state_emb: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         return self.backbone(
             x_cond=x_cond,
@@ -246,6 +301,8 @@ class PointCloudFlow(BaseFlow[PointCloudTransformer]):
         t: Tensor,
         mask_cond: Tensor | None = None,
         mask_target: Tensor | None = None,
+        source_state_emb: Tensor | None = None,
+        target_state_emb: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         return self.backbone(
             pcs_cond=x_cond,
@@ -257,4 +314,6 @@ class PointCloudFlow(BaseFlow[PointCloudTransformer]):
             t_target=t,
             mask_condition=mask_cond,
             mask_target=mask_target,
+            source_state_emb=source_state_emb,
+            target_state_emb=target_state_emb,
         )

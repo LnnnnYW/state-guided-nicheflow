@@ -39,6 +39,26 @@ class MicroEnvDatasetBase(STDatasetBase):
         # Save the important attributes from the dataset class
         self.timepoint_neighboring_indices = ds.timepoint_neighboring_indices
 
+    def _select_consecutive_pairs(self, pair_indices: list[int] | None) -> None:
+        if pair_indices is None:
+            return
+
+        selected_pairs: list[tuple[str, str]] = []
+        for pair_idx in pair_indices:
+            if pair_idx < 0 or pair_idx >= len(self.consecutive_pairs):
+                raise ValueError(
+                    f"Pair index {pair_idx} is out of bounds. "
+                    f"Available pair indices are 0..{len(self.consecutive_pairs) - 1} "
+                    f"for pairs {self.consecutive_pairs}."
+                )
+            selected_pairs.append(self.consecutive_pairs[pair_idx])
+
+        if len(selected_pairs) == 0:
+            raise ValueError("At least one pair index must be provided.")
+
+        self.consecutive_pairs = selected_pairs
+        self.num_pairs = len(self.consecutive_pairs)
+
     @abstractmethod
     def _sample_microenvs_idxs(self, timepoint: str) -> list[list[int]]:
         raise NotImplementedError(
@@ -135,6 +155,7 @@ class InfiniteMicroEnvDataset(IterableDataset, MicroEnvDatasetBase):
         ot_lambda: float = 0.1,
         per_pc_transforms: Compose = Compose([]),
         per_microenv_transforms: Compose = Compose([]),
+        pair_indices: list[int] | None = None,
     ) -> None:
         ds = load_h5ad_dataset_dataclass(data_fp)
         super().__init__(
@@ -144,6 +165,7 @@ class InfiniteMicroEnvDataset(IterableDataset, MicroEnvDatasetBase):
             per_pc_transforms=per_pc_transforms,
             per_microenv_transforms=per_microenv_transforms,
         )
+        self._select_consecutive_pairs(pair_indices)
         self.seed = seed
         # Use a seeded generator for sampling the pairs
         # and sampling the microenvironments within the K regions
@@ -228,6 +250,7 @@ class TestMicroEnvDataset(Dataset, MicroEnvDatasetBase):
         per_pc_transforms: Compose = Compose([]),
         per_microenv_transforms: Compose = Compose([]),
         upsample_factor: int = 1,
+        pair_indices: list[int] | None = None,
     ) -> None:
         ds = load_h5ad_dataset_dataclass(data_fp)
         super().__init__(
@@ -237,6 +260,7 @@ class TestMicroEnvDataset(Dataset, MicroEnvDatasetBase):
             per_pc_transforms=per_pc_transforms,
             per_microenv_transforms=per_microenv_transforms,
         )
+        self._select_consecutive_pairs(pair_indices)
 
         # We sample each consecutive pair `upsample_factor` times
         self.upsample_factor = upsample_factor

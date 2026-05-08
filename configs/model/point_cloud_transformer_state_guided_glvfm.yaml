@@ -1,0 +1,62 @@
+_target_: nicheflow.tasks.state_guided_flow_matching.StateGuidedFlowMatching
+
+flow:
+  _target_: nicheflow.models.state_guided_flow.StateGuidedNicheFlow
+  lambda_regime: 0.1
+
+  flow:
+    _target_: nicheflow.models.flows.PointCloudFlow
+
+    backbone:
+      _target_: nicheflow.models.backbones.pc_transformer.PointCloudTransformer
+      pca_dim: ${data.n_pcs}
+      ohe_dim: ${data.n_slices}
+      coord_dim: ${data.coord_dim}
+      output_dim: ${add:${data.n_pcs},${data.coord_dim}}
+      regime_emb_dim: 16
+
+    variant:
+      _target_: nicheflow.models.flows.VFM
+      lambda_features: 1.0
+      lambda_pos: 1.0
+      vfm_objective: GLVFM
+
+    num_steps: 20
+    solver: euler
+
+  regime_encoder:
+    _target_: nicheflow.models.regime_encoder.RegimeEncoder
+    input_dim: ${data.n_pcs}
+    coord_dim: ${data.coord_dim}
+    hidden_dim: 64
+    n_regimes: 8
+    regime_emb_dim: 16
+    dropout: 0.0
+
+  transition:
+    _target_: nicheflow.models.regime_transition.MarkovTransition
+    n_regimes: 8
+
+classifier:
+  _target_: nicheflow.models.ct_classifier.CTClassifierNet
+  input_dim: ${data.n_pcs}
+  hidden_dim: 32
+  output_dim: ${data.n_classes}
+
+classifier_ckpt_path: ${data.classifier_ckpt_path}
+
+optimizer:
+  _target_: torch.optim.AdamW
+  _partial_: true
+  lr: 0.001
+  weight_decay: 1.0e-05
+
+lr_scheduler:
+  _target_: torch.optim.lr_scheduler.ReduceLROnPlateau
+  _partial_: true
+  mode: max
+  factor: 0.75
+  patience: 25
+
+lr_scheduler_args:
+  monitor: val/nn_class/f1

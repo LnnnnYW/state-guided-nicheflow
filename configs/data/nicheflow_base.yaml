@@ -8,5 +8,7 @@ datamodule:
   val_upsample_factor: 4
   train_batch_size: 2
   num_workers: 2
+  train_pair_indices: null
+  eval_pair_indices: null
 
 coord_dim: 2

@@ -95,14 +95,19 @@ class ShapeToPointDistance:
             self.gts_per_timepoint[timepoint] = pos_gt.detach().cpu()
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if any(map(lambda x: x is None, self.gts_per_timepoint.values())) or any(
-            map(lambda x: len(x) == 0, self.preds_per_timepoint.values())
-        ):
+        available_timepoints = [
+            timepoint
+            for timepoint in self.preds_per_timepoint.keys()
+            if self.gts_per_timepoint[timepoint] is not None
+            and len(self.preds_per_timepoint[timepoint]) > 0
+        ]
+
+        if len(available_timepoints) == 0:
             raise ValueError("Did you call compute before update?")
 
         # Compute per timepoint and then take the mean and max
         dists: list[torch.Tensor] = []
-        for timepoint in self.preds_per_timepoint.keys():
+        for timepoint in available_timepoints:
             preds = torch.cat(self.preds_per_timepoint[timepoint], dim=0).to(self.device)
             gts = self.gts_per_timepoint[timepoint].to(self.device)
 
@@ -180,6 +185,12 @@ class FlowMatching(LightningModule):
             {f"train/{key}": value.item() for key, value in losses.items()}, prog_bar=True
         )
         return losses
+    
+    def sample_flow(
+        self,
+        batch: STValDataItem,
+    ) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+        return self.flow.sample(batch=batch)
 
     def on_validation_epoch_start(self) -> None:
         # Move the classifier to the proper device
@@ -210,7 +221,7 @@ class FlowMatching(LightningModule):
         psd_metrics: tm.MetricCollection,
         spd_metrics: ShapeToPointDistance,
     ) -> None:
-        x_traj, pos_traj = self.flow.sample(batch=batch)
+        x_traj, pos_traj = self.sample_flow(batch=batch)
         x_t2_pred, pos_t2_pred = x_traj[-1], pos_traj[-1]
         x_t2_gt, pos_t2_gt = batch["X_t2"], batch["pos_t2"]
 
@@ -258,7 +269,11 @@ class FlowMatching(LightningModule):
         )
 
         # Log all metrics (The spd metrics will be logged in the on epoch end hooks)
-        self.log_dict({**x_metrics, **pos_metrics, **class_metrics, **psd}, on_epoch=True)
+        self.log_dict(
+            {**x_metrics, **pos_metrics, **class_metrics, **psd},
+            on_epoch=True,
+            batch_size=batch["X_t1"].size(0),
+        )
 
     def validation_step(self, batch: STValDataItem, _) -> None:
         self.eval_step(
